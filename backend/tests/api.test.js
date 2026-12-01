@@ -209,4 +209,98 @@ describe('SportSphere Full Stack Backend API Tests', () => {
       .set('Authorization', `Bearer ${adminToken}`);
     assert.equal(delRes.statusCode, 200);
   });
+
+  it('Escapes regex metacharacters safely in brand and AI finder sport filters', async () => {
+    const brandRes = await request(app).get('/api/products?brand=%5Binvalid(');
+    assert.equal(brandRes.statusCode, 200);
+    assert.deepEqual(brandRes.body.products, []);
+
+    const finderRes = await request(app)
+      .post('/api/ai/finder')
+      .send({ sport: '[invalid(', budget: 5000, skillLevel: 'Intermediate' });
+    assert.equal(finderRes.statusCode, 200);
+    assert.deepEqual(finderRes.body.products, []);
+  });
+
+  it('Atomically handles concurrent checkouts and rolls back partial stock deductions', async () => {
+    const products = await Product.find().limit(2);
+    const first = products[0];
+    const second = products[1];
+    const initialFirstStock = first.stock;
+    const initialFirstPop = first.popularityScore;
+
+    const shippingAddress = {
+      fullName: 'Concurrency Tester',
+      phone: '+91 99887 76655',
+      addressLine: '12 Stadium Road',
+      city: 'Bengaluru',
+      state: 'Karnataka',
+      postalCode: '560001',
+    };
+
+    // 1. Multi-item order where item #2 exceeds stock -> item #1 must be rolled back completely
+    const failRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({
+        items: [
+          { product: first._id.toString(), quantity: 1 },
+          { product: second._id.toString(), quantity: second.stock + 50 },
+        ],
+        shippingAddress,
+        paymentMethod: 'Cash on Delivery',
+      });
+    assert.equal(failRes.statusCode, 400);
+
+    const firstAfterFail = await Product.findById(first._id);
+    assert.equal(firstAfterFail.stock, initialFirstStock);
+    assert.equal(firstAfterFail.popularityScore, initialFirstPop);
+
+    // 2. Concurrent checkout for the last 1 unit in stock -> only one order may succeed
+    await Product.findByIdAndUpdate(second._id, { stock: 1 });
+    const [resA, resB] = await Promise.all([
+      request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${customerToken}`)
+        .send({
+          items: [{ product: second._id.toString(), quantity: 1 }],
+          shippingAddress,
+          paymentMethod: 'Cash on Delivery',
+        }),
+      request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${customerToken}`)
+        .send({
+          items: [{ product: second._id.toString(), quantity: 1 }],
+          shippingAddress,
+          paymentMethod: 'Cash on Delivery',
+        }),
+    ]);
+
+    const statuses = [resA.statusCode, resB.statusCode].sort();
+    assert.deepEqual(statuses, [201, 400]);
+
+    const secondAfterConcurrent = await Product.findById(second._id);
+    assert.equal(secondAfterConcurrent.stock, 0);
+  });
+
+  it('Enforces auth rate limiter (20 requests per 15 min) on login/register routes', async () => {
+    process.env.FORCE_AUTH_RATE_LIMIT = 'true';
+    try {
+      for (let i = 0; i < 20; i += 1) {
+        const res = await request(app)
+          .post('/api/auth/login')
+          .send({ email: 'ratelimit@test.in', password: 'wrong' });
+        assert.equal(res.statusCode, 401);
+      }
+
+      const blockedRes = await request(app)
+        .post('/api/auth/login')
+        .send({ email: 'ratelimit@test.in', password: 'wrong' });
+      assert.equal(blockedRes.statusCode, 429);
+      assert.match(blockedRes.body.message, /Too many authentication attempts/i);
+    } finally {
+      delete process.env.FORCE_AUTH_RATE_LIMIT;
+    }
+  });
 });

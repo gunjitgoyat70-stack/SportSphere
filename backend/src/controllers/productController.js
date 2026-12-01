@@ -1,6 +1,7 @@
 import Product from '../models/Product.js';
 import Category from '../models/Category.js';
 import Review from '../models/Review.js';
+import { escapeRegex } from '../utils/escapeRegex.js';
 
 export const getProducts = async (req, res, next) => {
   try {
@@ -22,7 +23,7 @@ export const getProducts = async (req, res, next) => {
     const filter = {};
 
     if (search.trim()) {
-      const regex = new RegExp(search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const regex = new RegExp(escapeRegex(search.trim()), 'i');
       filter.$or = [
         { name: regex },
         { description: regex },
@@ -33,15 +34,15 @@ export const getProducts = async (req, res, next) => {
     }
 
     if (category.trim()) {
-      filter.categoryName = new RegExp(`^${category.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+      filter.categoryName = new RegExp(`^${escapeRegex(category.trim())}$`, 'i');
     }
 
     if (subcategory.trim()) {
-      filter.subcategory = new RegExp(`^${subcategory.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+      filter.subcategory = new RegExp(`^${escapeRegex(subcategory.trim())}$`, 'i');
     }
 
     if (brand.trim()) {
-      filter.brand = new RegExp(brand.trim(), 'i');
+      filter.brand = new RegExp(escapeRegex(brand.trim()), 'i');
     }
 
     if (bestSeller === 'true') filter.isBestSeller = true;

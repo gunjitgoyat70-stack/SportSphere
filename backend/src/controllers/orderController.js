@@ -2,7 +2,16 @@ import Order from '../models/Order.js';
 import Product from '../models/Product.js';
 import Cart from '../models/Cart.js';
 
+const rollbackStock = async (deducted) => {
+  for (const item of deducted) {
+    await Product.findByIdAndUpdate(item.productId, {
+      $inc: { stock: item.quantity, popularityScore: -(item.quantity * 2) },
+    });
+  }
+};
+
 export const createOrder = async (req, res, next) => {
+  const deducted = [];
   try {
     const { items, shippingAddress, paymentMethod = 'Cash on Delivery' } = req.body;
 
@@ -13,42 +22,46 @@ export const createOrder = async (req, res, next) => {
     const orderItems = [];
     let subtotal = 0;
 
-    // Validate stock and compute authoritative prices from database
+    // Atomically claim stock per line item with conditional $gte filter and rollback on any failure
     for (const entry of items) {
-      const product = await Product.findById(entry.product);
-      if (!product) {
-        return res.status(404).json({ message: `Product ${entry.product} not found.` });
-      }
-
       const qty = Math.max(1, parseInt(entry.quantity, 10) || 1);
-      if (product.stock < qty) {
+
+      const updatedProduct = await Product.findOneAndUpdate(
+        { _id: entry.product, stock: { $gte: qty } },
+        { $inc: { stock: -qty, popularityScore: qty * 2 } },
+        { new: true }
+      );
+
+      if (!updatedProduct) {
+        await rollbackStock(deducted);
+        const existing = await Product.findById(entry.product).select('name stock');
+        if (!existing) {
+          return res.status(404).json({ message: `Product ${entry.product} not found.` });
+        }
         return res.status(400).json({
-          message: `Insufficient stock for "${product.name}". Available: ${product.stock}.`,
+          message: `Insufficient stock for "${existing.name}". Available: ${existing.stock}.`,
         });
       }
 
+      deducted.push({ productId: updatedProduct._id, quantity: qty });
+
       const unitPrice =
-        product.discountPrice && product.discountPrice > 0 && product.discountPrice < product.price
-          ? product.discountPrice
-          : product.price;
+        updatedProduct.discountPrice &&
+        updatedProduct.discountPrice > 0 &&
+        updatedProduct.discountPrice < updatedProduct.price
+          ? updatedProduct.discountPrice
+          : updatedProduct.price;
 
       subtotal += unitPrice * qty;
       orderItems.push({
-        product: product._id,
-        name: product.name,
-        image: product.image,
+        product: updatedProduct._id,
+        name: updatedProduct.name,
+        image: updatedProduct.image,
         price: unitPrice,
         quantity: qty,
         size: entry.size || '',
         color: entry.color || '',
-        categoryName: product.categoryName,
-      });
-    }
-
-    // Deduct stock after all items pass validation
-    for (const item of orderItems) {
-      await Product.findByIdAndUpdate(item.product, {
-        $inc: { stock: -item.quantity, popularityScore: item.quantity * 2 },
+        categoryName: updatedProduct.categoryName,
       });
     }
 
@@ -73,6 +86,9 @@ export const createOrder = async (req, res, next) => {
 
     res.status(201).json({ message: 'Order placed successfully.', order });
   } catch (err) {
+    if (deducted.length > 0) {
+      await rollbackStock(deducted).catch(() => {});
+    }
     next(err);
   }
 };

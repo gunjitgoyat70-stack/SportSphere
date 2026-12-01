@@ -1,4 +1,5 @@
 import Product from '../models/Product.js';
+import { escapeRegex } from '../utils/escapeRegex.js';
 
 const CATEGORY_KEYWORDS = [
   { category: 'Cricket Equipment', terms: ['cricket', 'bat', 'bats', 'willow', 'wicket', 'batting', 'pad', 'pads', 'helmet', 'stump'] },
@@ -247,7 +248,7 @@ export const productFinder = async (req, res, next) => {
 
     const all = await Product.find({
       stock: { $gt: 0 },
-      ...(sport ? { categoryName: new RegExp(sport, 'i') } : {}),
+      ...(sport.trim() ? { categoryName: new RegExp(escapeRegex(sport.trim()), 'i') } : {}),
     }).lean();
 
     const matched = all
